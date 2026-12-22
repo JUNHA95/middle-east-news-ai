@@ -1,0 +1,49 @@
+# Python 가상환경
+.venv/
+.venv-*/
+venv/
+
+# Python 캐시 및 테스트 결과
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 환경 설정 및 민감정보
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 실제 데이터베이스 및 잠금 파일
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.run.lock
+
+# 운영 데이터 및 기록
+/data/
+/knowledge/
+/logs/
+/backups/
+/articles/
+*.log
+*.bak
+
+# 과거 실험 파일 (DB 접근 검증 모듈만 공개)
+/archive/*
+!/archive/experiment_db.py
+
+# IDE 및 운영체제 설정
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 자동 생성 Skill 임베딩
+/skills/skill_embeddings.json
