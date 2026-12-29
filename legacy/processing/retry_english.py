@@ -1,3 +1,4 @@
+"""이전 영어 기사 검증에서 기록한 오류를 반영해 요약을 다시 만들고 검증 결과를 갱신한다."""
 import json
 import sqlite3
 import sys
@@ -10,7 +11,6 @@ from core import database
 from core.execution_lock import standalone_writer
 from core.config import DB_PATH
 
-from legacy.processing.summarize_english import summarize_article
 from legacy.processing.validate_english import validate_article
 
 MAX_ATTEMPTS = 3

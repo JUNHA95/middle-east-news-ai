@@ -1,6 +1,7 @@
 """검증된 사건의 상세 정보와 원본 RSS 근거를 조회한다."""
 
-import sqlite3
+from core import event_repository
+
 
 from core import analysis_state as refresh
 
@@ -36,48 +37,13 @@ def load_event_details(connection, group_id):
         if event is None:
             return None
 
-        # 2. 언어와 URL을 기준으로 원본 기사 연결
-        rows = connection.execute("""
-            SELECT
-                m.language,
-                m.article_url,
-                COALESCE(a.title, e.title),
-                COALESCE(a.description, e.description),
-                COALESCE(a.published_at, e.published_at)
-            FROM news_event_members AS m
-            LEFT JOIN articles AS a
-                ON m.language = 'ar'
-                AND a.url = m.article_url
-            LEFT JOIN english_articles AS e
-                ON m.language = 'en'
-                AND e.url = m.article_url
-            WHERE m.group_id = ?
-            ORDER BY m.article_url
-        """, (group_id,)).fetchall()
+        articles = event_repository.load_article_details(
+            connection, group_id
+        )
 
-        if not rows:
-            raise sqlite3.IntegrityError(
-                "사건에 연결된 기사가 없습니다."
-            )
+        evidence_type = "rss_event_evidence_excerpts"
 
-        articles = []
-
-        for language, url, title, description, published_at in rows:
-
-            if title is None:
-                raise sqlite3.IntegrityError(
-                    "사건에 연결된 원본 기사가 누락되었습니다."
-                )
-
-            articles.append({
-                "language": language,
-                "url": url,
-                "title": title,
-                "description": description,
-                "published_at": published_at,
-            })
-
-        # 3. 사건 분석 결과와 원본 기사 근거 통합
+        # 2. 사건 분석 결과와 해당 사건의 RSS 근거를 함께 반환한다.
         return {
             "group_id": event[0],
             "date": event[1],
@@ -86,7 +52,10 @@ def load_event_details(connection, group_id):
             "importance_reason": event[4],
             "summary": event[5],
             "is_valid": bool(event[6]),
-            "article_count": len(articles),
+            "article_count": len({
+                (article["language"], article["url"])
+                for article in articles
+            }),
             "articles": articles,
-            "evidence_type": "rss_title_and_description",
+            "evidence_type": evidence_type,
         }

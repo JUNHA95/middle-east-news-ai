@@ -1,3 +1,4 @@
+"""이전 영어 기사 분석에서 검증을 통과한 결과를 기사별 Markdown 문서로 내보낸다."""
 import hashlib
 import json
 import sqlite3

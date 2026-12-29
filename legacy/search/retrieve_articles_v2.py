@@ -1,5 +1,5 @@
+"""질문과 article_embeddings_v2의 유사도를 비교해 기사 단위 검색 결과를 반환한다."""
 import json
-import sqlite3
 
 import requests
 import sys

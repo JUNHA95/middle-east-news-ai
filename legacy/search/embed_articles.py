@@ -1,3 +1,4 @@
+"""기존 Markdown 기사에 대한 검색 벡터를 생성해 article_embeddings에 저장한다."""
 import json
 import sqlite3
 

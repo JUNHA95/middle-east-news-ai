@@ -1,3 +1,4 @@
+"""중동 관련 영어 기사를 기사별로 요약해 english_analysis에 저장한다. 사건 요약과 별도로 관리한다."""
 import json
 import sqlite3
 import urllib.request

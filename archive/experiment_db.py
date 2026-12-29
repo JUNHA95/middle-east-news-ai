@@ -1,4 +1,4 @@
-"""Only dedicated, existing archive databases are eligible for experiments."""
+"""실험용으로 허용한 기존 DB만 열고 운영 DB와 같은 파일이면 연결을 거부한다."""
 from pathlib import Path
 
 from core import config, database

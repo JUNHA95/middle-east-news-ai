@@ -1,4 +1,4 @@
-"""알자지라 RSS에서 뉴스를 수집하고 SQLite에 저장한다."""
+"""알자지라 아랍어 RSS를 수집해 중복 기사를 제외하고 articles에 저장한다."""
 
 import sqlite3
 import sys

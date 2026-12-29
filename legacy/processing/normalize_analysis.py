@@ -1,7 +1,6 @@
 """기존 기사 분석 결과의 국가명과 분야 이름을 표준화한다."""
 
 import json
-import sqlite3
 import sys
 from pathlib import Path
 

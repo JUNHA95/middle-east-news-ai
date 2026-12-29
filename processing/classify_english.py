@@ -2,7 +2,6 @@
 
 import json
 import sqlite3
-import urllib.request
 import sys
 from pathlib import Path
 
@@ -13,8 +12,9 @@ from core import database
 from core.config import DB_PATH
 from core.pipeline_result import reported, complete
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "qwen3:14b"
+from core.config import OLLAMA_CHAT_URL as OLLAMA_URL
+from core.config import RELEVANCE_MODEL as MODEL
+from core.llm_client import invoke_chat
 
 SYSTEM_PROMPT = """
 You classify whether a news article directly concerns
@@ -91,15 +91,7 @@ def classify_article(title, description):
         ],
     }
 
-    request = urllib.request.Request(
-        OLLAMA_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-
-    with urllib.request.urlopen(request, timeout=120) as response:
-        result = json.load(response)
+    result = invoke_chat(payload, url=OLLAMA_URL, timeout=120)
 
     analysis = json.loads(result["message"]["content"])
 

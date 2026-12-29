@@ -1,4 +1,5 @@
 """추가 처리가 필요한 기사 발행일과 사건 분석 날짜를 조회한다."""
+from core.event_workset import select_articles, load_assignment_workset
 
 from core import database
 from core.config import DB_PATH
@@ -14,54 +15,64 @@ def table_exists(connection, name):
     """, (name,)).fetchone() is not None
 
 
-# 1. 아직 그룹에 연결되지 않은 기사 발행일 조회
+# 1. 사건 추출이나 그룹 배정이 남은 날짜를 한국 발행일 기준으로 찾는다.
 
 def pending_article_dates(connection, target_date):
     dates = set()
     invalid_dates = 0
-
-    has_groups = table_exists(connection, "news_event_groups")
-    has_members = table_exists(connection, "news_event_members")
-
-    if has_groups != has_members:
-        raise ValueError("사건 그룹 테이블 구조 불일치")
-
-    linked = set()
-
-    if has_groups:
-        linked = set(connection.execute("""
-            SELECT g.target_date, m.article_url
-            FROM news_event_groups AS g
-            JOIN news_event_members AS m
-                ON g.id = m.group_id
-        """).fetchall())
+    by_date = {}
 
     sources = (
-        ("articles", "arabic_relevance"),
-        ("english_articles", "english_relevance"),
+        ("ar", "articles", "arabic_relevance"),
+        ("en", "english_articles", "english_relevance"),
     )
 
-    for article_table, relevance_table in sources:
+    for language, article_table, relevance_table in sources:
         if not table_exists(connection, relevance_table):
             continue
 
         rows = connection.execute(f"""
-            SELECT a.url, a.published_at
+            SELECT a.url, a.title, a.description, a.published_at
             FROM {article_table} AS a
             JOIN {relevance_table} AS r
                 ON a.id = r.article_id
             WHERE r.is_related = 1
         """)
 
-        for url, published_at in rows:
+        for url, title, description, published_at in rows:
             try:
                 day = to_kst(published_at).date().isoformat()
             except (TypeError, ValueError, IndexError, OverflowError):
                 invalid_dates += 1
                 continue
 
-            if day <= target_date and (day, url) not in linked:
-                dates.add(day)
+            if day > target_date:
+                continue
+
+            by_date.setdefault(day, []).append({
+                "language": language,
+                "url": url,
+                "title": title,
+                "description": description,
+                "published_at": published_at,
+                "published_date": day,
+            })
+
+    for day, articles in by_date.items():
+        selected = select_articles(
+            connection, articles, day
+        )
+
+        if selected["extract"]:
+            dates.add(day)
+            continue
+
+        pending, _ = load_assignment_workset(
+            connection, articles, day
+        )
+
+        if pending:
+            dates.add(day)
 
     return dates, invalid_dates
 
@@ -106,8 +117,21 @@ def pending_analysis_dates(connection, target_date, minimum):
                     )
                 """)
 
+    # 최종 탈락 사건은 새로운 근거로 상태가 갱신되기 전까지
+    # 자동 분석 대상으로 다시 선정하지 않는다.
+    rejected_filter = (
+        """AND NOT EXISTS (
+            SELECT 1
+            FROM news_event_refresh AS r
+            WHERE r.group_id = g.id
+              AND r.state = 'rejected'
+        )"""
+        if refresh.installed(connection)
+        else ""
+    )
+
     rows = connection.execute(
-        "WITH " + ", ".join(parts) + """
+        "WITH " + ", ".join(parts) + f"""
         SELECT DISTINCT g.target_date
         FROM news_event_groups AS g
         LEFT JOIN active_importance AS i
@@ -117,6 +141,7 @@ def pending_analysis_dates(connection, target_date, minimum):
         LEFT JOIN active_validation AS v
             ON g.id = v.group_id
         WHERE g.target_date <= ?
+          {rejected_filter}
           AND (
               i.group_id IS NULL
               OR (i.importance >= ? AND s.group_id IS NULL)

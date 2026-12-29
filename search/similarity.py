@@ -1,4 +1,4 @@
-"""Vector similarity calculations."""
+"""그룹 후보와 검색 결과를 비교할 코사인 유사도를 구한다. 차원이 다르면 오류를 내고 영벡터는 0으로 처리한다."""
 
 import math
 

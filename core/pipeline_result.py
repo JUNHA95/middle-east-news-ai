@@ -405,9 +405,7 @@ class Progress:
                 result.status = (RunStatus.SUCCESS if any(
                     c.total for c in result.counts.values()
                 ) else RunStatus.NO_WORK)
-        elif any(c.succeeded for c in result.counts.values()) and not (
-            result.step == "group_articles" and result.committed is not True
-        ):
+        elif any(c.succeeded for c in result.counts.values()):
             result.status = RunStatus.PARTIAL
         return publish_result(result)
 

@@ -5,9 +5,8 @@ import subprocess
 import sys
 import urllib.request
 from datetime import datetime
-from pathlib import Path
 
-from core.config import PROJECT_ROOT, LOG_DIR
+from core.config import PROJECT_ROOT, LOG_DIR, OLLAMA_TAGS_URL
 
 
 def main():
@@ -27,7 +26,7 @@ def main():
         # 2. Ollama 연결 확인
         try:
             with urllib.request.urlopen(
-                "http://127.0.0.1:11434/api/tags",
+                OLLAMA_TAGS_URL,
                 timeout=10
             ) as response:
                 json.load(response)

@@ -1,9 +1,8 @@
 """한국 시간 기준으로 중동 관련 뉴스를 날짜·기간별 조회한다."""
 
 import argparse
-import json
 import sqlite3
-from datetime import date, datetime, timezone, timedelta
+from datetime import date, timezone
 from email.utils import parsedate_to_datetime
 import sys
 from pathlib import Path
@@ -12,22 +11,11 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import database
-from core.config import DB_PATH
+from core.config import KST, DB_PATH
 
 
-# 1. 설정
-
-KST = timezone(timedelta(hours=9))
-
-MIDDLE_EAST_COUNTRIES = {
-    "이란", "이라크", "이스라엘", "팔레스타인", "레바논",
-    "시리아", "요르단", "사우디아라비아", "예멘",
-    "아랍에미리트", "카타르", "쿠웨이트", "바레인",
-    "오만", "튀르키예", "터키", "이집트",
-}
 
 
-# 2. 날짜 형식 검증
 
 def validate_date(value):
     try:
@@ -38,7 +26,7 @@ def validate_date(value):
         )
 
 
-# 3. 발행일을 한국 시간으로 변환
+# 발행 시각에 시간대가 없으면 UTC로 해석한 뒤 한국 날짜를 계산한다.
 
 def to_kst(value):
     published = parsedate_to_datetime(value)
@@ -49,24 +37,7 @@ def to_kst(value):
     return published.astimezone(KST)
 
 
-# 4. 아랍어 기사 중동 관련성 판단
-
-def is_middle_east_article(countries_json):
-    try:
-        countries = json.loads(countries_json or "[]")
-    except (json.JSONDecodeError, TypeError):
-        return False
-
-    if not isinstance(countries, list):
-        return False
-
-    return any(
-        country in MIDDLE_EAST_COUNTRIES
-        for country in countries
-    )
-
-
-# 5. 기사 조회
+# 두 언어 모두 저장된 관련성 판정을 사용하므로 요약이 없는 기사도 조회된다.
 
 def search_news(start_date, end_date, *, progress=None):
     if start_date > end_date:
@@ -131,7 +102,6 @@ def search_news(start_date, end_date, *, progress=None):
     return results
 
 
-# 6. 결과 출력
 
 def print_results(articles):
     print(f"\n중동 관련 뉴스: {len(articles)}건\n")
@@ -143,7 +113,6 @@ def print_results(articles):
         print(f"    URL: {article['url']}\n")
 
 
-# 7. 실행
 
 def main():
     parser = argparse.ArgumentParser(

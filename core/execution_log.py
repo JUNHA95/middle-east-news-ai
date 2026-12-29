@@ -4,14 +4,13 @@ import json
 import os
 import tempfile
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from core.config import LOG_DIR
+from core.config import KST, LOG_DIR
 
-KST = timezone(timedelta(hours=9))
 
 
 # 1. 안전한 JSON 파일 저장

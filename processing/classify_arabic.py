@@ -1,4 +1,4 @@
-"""아랍어 기사의 중동 관련성을 판단하고 SQLite에 저장한다."""
+"""영어 분류 모듈의 공통 판별 함수로 미분류 아랍어 기사를 평가해 arabic_relevance에 저장한다."""
 
 import sqlite3
 import sys

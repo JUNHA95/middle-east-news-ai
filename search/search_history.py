@@ -1,4 +1,6 @@
-"""BGE-M3로 과거 뉴스 사건을 의미 기반 검색한다."""
+"""조회 조건을 통과한 사건 벡터를 질문과의 코사인 유사도순으로 정렬해 상위 결과를 반환한다."""
+
+from core import event_repository
 
 import argparse
 import json
@@ -14,6 +16,7 @@ from core import analysis_state as refresh
 from core.pipeline_result import reported, complete
 
 from search.embedding import embed_text
+from search.index_events import check_embedding_model
 from search.similarity import cosine_similarity
 from datetime import date
 
@@ -68,6 +71,8 @@ def load_indexed_events(
 
         if not exists:
             return []
+
+        check_embedding_model(connection)
 
         rows = connection.execute("""
             SELECT
@@ -134,20 +139,12 @@ def search_history(
         )
 
         if include_details and events:
-            group_ids = {row[0] for row in events}
-
-            rows = connection.execute("""
-                SELECT group_id, language, article_url
-                FROM news_event_members
-                ORDER BY group_id, article_url
-            """).fetchall()
-
-            for group_id, language, url in rows:
-                if group_id in group_ids:
-                    sources.setdefault(group_id, []).append({
-                        "language": language,
-                        "url": url,
-                    })
+            sources = {
+                row[0]: event_repository.load_source_links(
+                    connection, row[0]
+                )
+                for row in events
+            }
 
     if not events:
         return []
@@ -175,6 +172,7 @@ def search_history(
 
         results.append(result)
 
+    # 점수는 질문과의 상대적인 유사도다. 여기서는 별도 최저점 없이 상위 결과를 고른다.
     results.sort(key=lambda item: item["score"], reverse=True)
 
     return results[:top_k]

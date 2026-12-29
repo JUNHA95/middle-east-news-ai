@@ -1,3 +1,4 @@
+"""이전 영어 기사 요약을 기사 자료와 대조해 english_validation에 판정 결과를 저장한다."""
 import json
 import sqlite3
 import urllib.request

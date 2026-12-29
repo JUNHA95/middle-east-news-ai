@@ -1,9 +1,9 @@
-"""Versioned reanalysis. Only the short snapshot and save operations hold locks."""
+"""새 근거가 추가되면 기존 확정 결과와 재분석 후보를 분리하고 저장 직전에 분석 세대를 확인한다."""
 import json
 import sqlite3
 from contextlib import contextmanager
 
-from core import database
+from core import database, event_repository
 from core.pipeline_result import complete
 
 
@@ -42,14 +42,24 @@ def migrate(db):
                 UPDATE news_event_refresh SET state='current' WHERE group_id IN
                 (SELECT group_id FROM news_event_validation WHERE is_valid=1)
             """)
-    # Member append and invalidation are always part of the same transaction.
+    # 그룹에 사건을 추가하면 같은 트랜잭션에서 재분석 필요 상태로 바꾼다.
+    db.execute("DROP TRIGGER IF EXISTS news_event_refresh_on_member")
+
+
+    # 신규 사건 조회 계층과 변경 감지 기능을 준비한다.
+    event_repository.prepare_db(db)
+
     db.execute("""
-        CREATE TRIGGER IF NOT EXISTS news_event_refresh_on_member
-        AFTER INSERT ON news_event_members
+        CREATE TRIGGER IF NOT EXISTS news_event_refresh_on_extracted_member
+        AFTER INSERT ON news_extracted_event_members
         BEGIN
+            INSERT OR IGNORE INTO news_event_refresh(group_id)
+            VALUES (NEW.group_id);
+
             UPDATE news_event_refresh
             SET revision=revision+1, state='pending',
-                importance=NULL, reason=NULL, summary_ko=NULL, errors=NULL
+                importance=NULL, reason=NULL,
+                summary_ko=NULL, errors=NULL
             WHERE group_id=NEW.group_id;
         END
     """)
@@ -86,8 +96,8 @@ def visible(db):
     ) """
 
 
-# Only the analysis workers can read unfinished data. Each SELECT uses either
-# all three original rows or all three draft fields for a given group.
+# 같은 그룹의 중요도, 요약, 검증 결과는 한 분석 시점의 값으로만 읽는다.
+# 분석 단계만 후보를 읽고 일반 조회에는 미완료 결과를 노출하지 않는다.
 _FIELDS = {
     "importance": ("importance, reason", "importance IS NOT NULL"),
     "summaries": ("summary_ko", "summary_ko IS NOT NULL"),
@@ -136,14 +146,16 @@ def _token(db, gid):
     """, (gid,)).fetchone()
     if row is None:
         raise sqlite3.IntegrityError("분석 세대 누락")
-    inputs = db.execute("""
-        SELECT m.language, m.article_url, a.title, a.description, e.title, e.description
-        FROM news_event_members m
-        LEFT JOIN articles a ON m.language='ar' AND a.url=m.article_url
-        LEFT JOIN english_articles e ON m.language='en' AND e.url=m.article_url
-        WHERE m.group_id=? ORDER BY m.article_url
-    """, (gid,))
-    return (*row, tuple(map(tuple, inputs)))
+    inputs = event_repository.load_group_sources(db, gid)
+
+    fingerprint = json.dumps(
+        inputs,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    return (*row, fingerprint)
 
 
 def _current(db, gid, token):
@@ -173,7 +185,7 @@ def _superseded(progress, counts, gid):
 
 
 def _failure(db, gid, token):
-    # Save failure metadata separately, never undo a newer member addition.
+    # 실패 기록이 더 최근의 그룹 변경을 덮어쓰지 않도록 별도로 저장한다.
     if token[2] == 'running':
         with database.atomic(db):
             db.execute("""

@@ -1,6 +1,6 @@
+"""질문 벡터를 article_embeddings와 비교해 관련 Markdown 기사를 찾는다."""
 import json
 import math
-import sqlite3
 
 import requests
 import sys

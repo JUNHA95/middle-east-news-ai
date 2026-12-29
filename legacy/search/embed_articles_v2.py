@@ -1,3 +1,4 @@
+"""Markdown에서 검색할 내용을 추출해 article_embeddings_v2에 저장한다. 사건 색인과 별개다."""
 import hashlib
 import json
 import re

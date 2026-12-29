@@ -1,4 +1,6 @@
-"""날짜별 주요 중동 뉴스를 한국어로 출력한다."""
+"""날짜와 중요도 조건에 맞는 검증 완료 요약과 출처를 읽어 출력한다. 새 요약을 생성하거나 저장하지 않는다."""
+
+from core import event_repository
 
 import argparse
 import sqlite3
@@ -47,9 +49,7 @@ def load_briefing(
                 g.target_date,
                 g.representative_title,
                 i.importance,
-                s.summary_ko,
-                m.language,
-                m.article_url
+                s.summary_ko
             FROM news_event_groups AS g
             JOIN news_event_importance AS i
                 ON g.id = i.group_id
@@ -57,41 +57,30 @@ def load_briefing(
                 ON g.id = s.group_id
             JOIN news_event_validation AS v
                 ON g.id = v.group_id
-            JOIN news_event_members AS m
-                ON g.id = m.group_id
             WHERE g.target_date BETWEEN ? AND ?
               AND i.importance >= ?
               AND v.is_valid = 1
         """ + refresh.visible(connection) + """
-            ORDER BY i.importance DESC, g.target_date DESC, g.id, m.article_url
+            ORDER BY i.importance DESC, g.target_date DESC, g.id
         """, (target_date, end_date, min_importance)).fetchall()
 
-    events = {}
+        if limit is not None:
+            rows = rows[:limit]
 
-    for row in rows:
-        group_id = row["group_id"]
-
-        if group_id not in events:
-            events[group_id] = {
-                "group_id": group_id,
+        return [
+            {
+                "group_id": row["group_id"],
                 "date": row["target_date"],
                 "title": row["representative_title"],
                 "importance": row["importance"],
                 "summary": row["summary_ko"],
-                "sources": [],
+                "sources": event_repository.load_source_links(
+                    connection, row["group_id"]
+                ),
             }
+            for row in rows
+        ]
 
-        events[group_id]["sources"].append({
-            "language": row["language"],
-            "url": row["article_url"],
-        })
-
-    results = list(events.values())
-
-    if limit is not None:
-        return results[:limit]
-
-    return results
 
 
 # 2. 한국어 브리핑 출력

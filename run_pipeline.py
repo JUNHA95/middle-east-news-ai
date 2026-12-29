@@ -1,10 +1,10 @@
-"""중동 뉴스 수집부터 브리핑 생성까지 순서대로 실행한다."""
+"""RSS 수집과 분류 후 날짜별 사건 분석과 브리핑을 실행하고 마지막에 검색 벡터를 갱신한다."""
 
 import argparse
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import os
 import tempfile
@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from core import database
 from core.execution_log import ExecutionLog
-from core.config import LOG_DIR
+from core.config import KST, LOG_DIR
 from core.execution_lock import writer, child_options
 from search.pending_dates import discover_dates
 from core.config import (DB_PATH, PROJECT_ROOT, MIN_IMPORTANCE,
@@ -22,7 +22,6 @@ from core.pipeline_result import (RunStatus, StepResult, WorkCounts, read_result
                              publish_result, create_result)
 
 
-KST = timezone(timedelta(hours=9))
 
 
 # 1. 실행할 날짜 결정
@@ -34,30 +33,11 @@ def get_target_date(value):
     return datetime.now(KST).date().isoformat()
 
 
-# 2. 기존 사건 그룹 존재 여부 확인
-
-def has_groups(target_date):
-    with database.session(DB_PATH, read_only=True) as connection:
-        exists = connection.execute("""
-            SELECT name
-            FROM sqlite_master
-            WHERE type = 'table'
-              AND name = 'news_event_groups'
-        """).fetchone()
-
-        if not exists:
-            return False
-
-        count = connection.execute("""
-            SELECT COUNT(*)
-            FROM news_event_groups
-            WHERE target_date = ?
-        """, (target_date,)).fetchone()[0]
-
-        return count > 0
 
 
-# 3. 실행 계획과 단계별 결과 계약
+
+
+# 2. 각 단계의 실행 명령과 결과를 집계할 단위
 def plan(target_date, minimum):
     day = ["--date", target_date]
     filtered = [*day, "--min-importance", str(minimum)]
@@ -66,8 +46,7 @@ def plan(target_date, minimum):
     for language in ("arabic", "english"):
         step = f"classify_{language}"
         yield step, ["-m", f"processing.{step}"], {"article"}
-    yield "group_articles", ["-m", "grouping.group_articles", *day], {"article", "pair"}
-    yield "update_event_groups", ["-m", "grouping.update_event_groups", *day], {"article"}
+    yield "process_event_units", ["-m", "processing.process_event_units", *day], {"article", "event"}
     for step in ("rank_events", "summarize_events", "validate_events", "retry_events"):
         options = filtered if step in ("rank_events", "summarize_events") else day
         yield step, ["-m", f"processing.{step}", *options], {"event"}
@@ -107,19 +86,21 @@ def automatic_plan(target_date, minimum, summary):
 
 def run_step(step, command, units, run_id, folder):
     path = Path(folder) / f"{uuid4().hex}.json"
-    env = dict(os.environ, PIPELINE_RUN_ID=run_id, PIPELINE_RESULT_PATH=str(path))
+    env = dict(
+        os.environ,
+        PIPELINE_RUN_ID=run_id,
+        PIPELINE_RESULT_PATH=str(path),
+        PYTHONUTF8="1",
+        PYTHONIOENCODING="utf-8",
+    )
     with child_options(env, step, run_id) as options:
         child = subprocess.run(
             [sys.executable, *command], cwd=PROJECT_ROOT, env=env,
             timeout=STEP_TIMEOUTS.get(step), check=False, **options,
         )
     result = read_result(path, run_id, step, child.returncode)
-    if result.status == RunStatus.BLOCKED or (
-        result.status == RunStatus.SKIPPED and step != "group_articles"
-    ):
+    if result.status in (RunStatus.BLOCKED, RunStatus.SKIPPED):
         raise ValueError("하위 단계가 반환할 수 없는 상태")
-    if result.status == RunStatus.SKIPPED and not has_groups(command[command.index("--date") + 1]):
-        raise ValueError("기존 사건이 없는 그룹화 생략")
     if result.status in (RunStatus.SUCCESS, RunStatus.NO_WORK):
         if result.committed is None:
             raise ValueError("커밋 상태 미확인")
@@ -129,15 +110,7 @@ def run_step(step, command, units, run_id, folder):
             raise ValueError("수정 결과 커밋 미확인")
         if result.status == RunStatus.SUCCESS:
             if step not in ("news_briefing", "retry_events"):
-                articles = result.counts.get("article")
-                deferred_only = (
-                    step == "update_event_groups" and articles and articles.total
-                    and articles.total == articles.skipped == result.business_results.get("deferred")
-                    and result.business_results.get("existing_assignments") == 0
-                    and result.business_results.get("groups_created") == 0
-                    and result.committed is False
-                )
-                if result.committed is not True and not deferred_only:
+                if result.committed is not True:
                     raise ValueError("저장 완료를 확인할 수 없음")
     return result
 
@@ -151,7 +124,7 @@ def must_stop(result):
     scopes = {error.get("scope") for error in result.errors}
     if result.step.startswith("collect_"):
         return not scopes <= {"rss_fetch_parse", "rss_input", "output", "database_statistics"}
-    if result.step in ("group_articles", "update_event_groups"):
+    if result.step == "process_event_units":
         return True
     if result.step == "news_briefing":
         return scopes != {"output"}
@@ -180,6 +153,25 @@ def execute_plan(target_date, minimum, automatic=False):
         )
     except Exception as error:
         record_log_error(summary, error)
+        return summary
+
+    # 잠금 파일의 상위 폴더가 없는 신규 설치 환경을 처리한다.
+    if not DB_PATH.parent.is_dir():
+        summary.status = RunStatus.FAILED
+        summary.committed = False
+        summary.errors.append({
+            "scope": "database",
+            "type": "FileNotFoundError",
+            "message": (
+                f"DB 파일이 없습니다: {DB_PATH}. "
+                "최초 설치라면 python -m core.init_db를 실행하세요. "
+                "기존 DB를 사용한다면 DB 경로를 확인하세요."
+            ),
+        })
+        try:
+            log.finish(summary)
+        except Exception as error:
+            record_log_error(summary, error)
         return summary
 
     with writer(DB_PATH, summary, parent=True) as acquired:
@@ -225,8 +217,14 @@ def _execute_plan(summary, target_date, minimum, automatic=False, log=None):
     except (OSError, sqlite3.Error) as error:
         summary.status = RunStatus.FAILED
         summary.committed = False
+        message = str(error)
+        if not DB_PATH.is_file():
+            message += (
+                ". 최초 설치라면 python -m core.init_db를 실행하세요. "
+                "기존 DB를 사용한다면 DB 경로를 확인하세요."
+            )
         summary.errors.append({"scope": "database", "type": type(error).__name__,
-                               "message": str(error)})
+                               "message": message})
         return
     steps = summary.business_results["steps"] = {}
     summary.business_results["date"] = target_date
@@ -257,8 +255,6 @@ def _execute_plan(summary, target_date, minimum, automatic=False, log=None):
                 if blocked_by:
                     result = StepResult(summary.run_id, step, RunStatus.BLOCKED,
                                         business_results={"blocked_by": blocked_by})
-                elif step == "group_articles" and has_groups(step_date):
-                    result = StepResult(summary.run_id, step, RunStatus.SKIPPED)
                 else:
                     if step == "news_briefing" and summary.errors:
                         print("[주의] 앞 단계 오류로 일부 사건이 누락될 수 있습니다.")
