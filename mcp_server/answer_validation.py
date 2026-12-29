@@ -195,6 +195,34 @@ def extract_urls(answer):
     }
 
 
+
+def normalize_citations(answer, registered_ids):
+    """등록된 출처의 괄호 표기를 대괄호 표기로 통일한다.
+
+    미등록 번호가 발견되면 정규화하지 않고 오류로 반환한다.
+    """
+    pattern = re.compile(
+        r"\(\s*(S[1-9][0-9]*(?:\s*[,，]\s*S[1-9][0-9]*)*)\s*\)",
+        flags=re.IGNORECASE,
+    )
+
+    invalid = False
+
+    def replace(match):
+        nonlocal invalid
+
+        ids = re.split(r"\s*[,，]\s*", match.group(1))
+
+        if any(source_id not in registered_ids for source_id in ids):
+            invalid = True
+            return match.group(0)
+
+        return " ".join(f"[{source_id}]" for source_id in ids)
+
+    normalized = pattern.sub(replace, answer)
+    return normalized, invalid
+
+
 def validate_answer(answer, messages, registry=None):
     """답변과 실제 조회된 출처를 비교한다."""
 
@@ -247,6 +275,17 @@ def validate_answer(answer, messages, registry=None):
             return result(
                 "조회된 뉴스의 출처를 확인할 수 없습니다.",
                 "missing_evidence",
+            )
+
+        answer, invalid_parenthetical = normalize_citations(
+            answer, registry.id_to_url
+        )
+
+        if invalid_parenthetical:
+            return result(
+                "확인되지 않은 출처 식별번호가 포함되어 "
+                "결과를 제공하지 못했습니다.",
+                "invalid_citation",
             )
 
         if re.search(r"https?://", answer, re.IGNORECASE):

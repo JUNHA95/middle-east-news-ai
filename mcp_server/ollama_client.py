@@ -33,6 +33,7 @@ def chat_sync(messages, tools, response_format=None):
         "model": MCP_AGENT_MODEL,
         "messages": messages,
         "tools": tools,
+        "think": bool(tools),
         "stream": False,
         "options": {
             "temperature": MCP_AGENT_TEMPERATURE,

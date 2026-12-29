@@ -32,6 +32,23 @@ class ArticleEvidence(NewsSource):
     published_at: str | None
 
 
+class ExtractedEventEvidence(ArticleEvidence):
+    source_type: Literal["extracted_event"]
+    event_id: Annotated[int, Field(ge=1)]
+    event_title: str
+    evidence: Annotated[list[str], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def check_evidence(self):
+        if any(not item.strip() for item in self.evidence):
+            raise ValueError("비어 있는 원문 근거가 있습니다.")
+
+        if self.description != "\\n".join(self.evidence):
+            raise ValueError("사건 설명과 원문 근거가 일치하지 않습니다.")
+
+        return self
+
+
 class NewsArticle(ArticleEvidence):
     countries: None
     published_date: DateInput
@@ -70,16 +87,21 @@ class EventFound(EventBase):
     is_valid: Literal[True]
     article_count: Annotated[int, Field(ge=1)]
     articles: Annotated[
-        list[ArticleEvidence],
+        list[ExtractedEventEvidence],
         Field(min_length=1),
     ]
-    evidence_type: Literal["rss_title_and_description"]
+    evidence_type: Literal["rss_event_evidence_excerpts"]
 
     @model_validator(mode="after")
     def check_article_count(self):
-        if self.article_count != len(self.articles):
+        unique_articles = {
+            (article.language, article.url)
+            for article in self.articles
+        }
+
+        if self.article_count != len(unique_articles):
             raise ValueError(
-                "기사 수와 실제 기사 목록이 일치하지 않습니다."
+                "기사 수와 실제 고유 기사 수가 일치하지 않습니다."
             )
 
         return self

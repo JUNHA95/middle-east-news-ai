@@ -246,6 +246,7 @@ def select_skill(question):
         if len(ranking) > 1 else None
     )
 
+    # 최고 점수가 충분해도 차순위와 구분하기 어려우면 지침을 선택하지 않는다.
     selected = (
         best["score"] >= MIN_SCORE
         and (margin is None or margin >= MIN_MARGIN)

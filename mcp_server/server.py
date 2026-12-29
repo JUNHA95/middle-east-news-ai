@@ -64,7 +64,7 @@ def search_news_by_date(
     end_date: DateInput | None = None,
     limit: ArticleLimit = MCP_ARTICLE_DEFAULT_LIMIT,
 ) -> list[NewsArticle]:
-    """한국 시간 기준으로 중동 관련 영어·아랍어 뉴스를 조회한다.
+    """특정 날짜 또는 기간의 영어·아랍어 RSS 기사 제목과 원문 정보를 조회한다. 오늘 기사 제목 조회에도 사용한다. 사건 의미 검색이나 한국어 브리핑 조회에는 사용하지 않는다.
 
     target_date: 조회 시작 날짜(YYYY-MM-DD).
     end_date: 조회 종료 날짜. 생략하면 하루만 조회한다.
@@ -97,7 +97,7 @@ def get_daily_briefing(
     end_date: DateInput | None = None,
     limit: BriefingLimit = MCP_BRIEFING_DEFAULT_LIMIT,
 ) -> list[BriefingEvent]:
-    """한국 시간 기준으로 검증된 주요 뉴스 브리핑을 조회한다.
+    """특정 날짜 또는 기간의 저장된 한국어 주요 사건 요약을 조회한다. 오늘의 뉴스 요약에도 사용한다. 개별 RSS 기사 목록이나 자유로운 사건 의미 검색에는 사용하지 않는다.
 
     target_date: 조회 시작 날짜(YYYY-MM-DD).
     min_importance: 최소 중요도(1~5).
@@ -137,7 +137,7 @@ def search_news_history(
     end_date: DateInput | None = None,
     min_importance: Importance | None = None,
 ) -> list[HistoryEvent]:
-    """자연어 질문과 의미가 비슷한 과거 뉴스 사건을 검색한다.
+    """자연어 질문과 의미가 관련된 과거 사건을 검색한다. 사건의 내용, 원인, 경과, 관계, 비교 또는 여러 자료의 종합에 필요한 근거를 찾을 때 사용한다. 날짜 조건도 함께 적용할 수 있다. 단순한 날짜별 기사 목록이나 저장된 브리핑 조회에는 사용하지 않는다.
 
     query: 검색할 자연어 질문.
     top_k: 최대 반환 사건 수. 허용 범위는 입력 스키마를 따른다.
@@ -176,15 +176,24 @@ def search_news_history(
 @mcp.tool(structured_output=True)
 @handle_tool_errors
 def get_event_details(group_id: GroupID) -> EventFound | EventNotFound:
-    """검증된 뉴스 사건의 상세 정보와 원본 RSS 근거를 조회한다.
+    """사용자가 지정했거나 이전 검색·브리핑 결과에서 확인한 사건 ID로 상세 정보와 원본 RSS 근거를 조회한다. 사건 ID를 추측해서 호출하지 않는다.
 
     group_id: 브리핑 또는 과거 뉴스 검색에서 반환된 사건 ID.
 
     사건 날짜, 제목, 중요도, 중요도 판단 이유,
     한국어 요약, 검증 상태 및 소속 기사 정보를 반환한다.
 
-    기사 정보에는 원문 제목, RSS 설명, 언어,
+    기존 기사 그룹에는 원문 제목, RSS 설명, 언어,
     발행 시각, 출처 URL이 포함된다.
+
+    추출 사건 그룹에는 개별 사건 ID와 AI 추출 사건 제목,
+    해당 사건의 실제 RSS 원문 근거(evidence)가 추가된다.
+
+    event_title은 AI가 생성한 참고 정보이며 원문 근거가 아니다.
+    추출 사건의 description은 사건별 원문 근거를 연결한 값이다.
+    원본 기사 제목 전체를 해당 사건의 근거로 간주하지 않는다.
+    article_count는 중복을 제외한 원본 기사 수이다.
+    하나의 기사에서 여러 사건 근거가 반환될 수 있다.
 
     기사 전문을 제공하는 도구는 아니다.
     검증 상태는 시스템 내부의 검증 결과이며,
