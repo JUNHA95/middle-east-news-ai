@@ -121,7 +121,7 @@ class LogTests(unittest.TestCase):
 
         result = StepResult(
             "test", "rank_events", RunStatus.BLOCKED,
-            business_results={"blocked_by": "group_articles"}
+            business_results={"blocked_by": "process_event_units"}
         )
 
         log.finish_step("rank_events", result, started)

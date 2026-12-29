@@ -1,296 +1,296 @@
-"""Run from project root with unittest discover -s tests. All writes go to test DBs."""
-import sqlite3
-import unittest
-
+"""사건 근거 변경과 재분석 과정에서 후보와 확정 결과의 상태가 올바르게 바뀌는지 확인한다."""
+from fixtures import IsolatedDBTest
+from core import database
 from core import analysis_state as refresh
-import test_pipeline_failure as fixtures
+from processing.extract_events import source_hash
+from search.embedding import MODEL
 
 
-class Preservation(unittest.TestCase):
-    # Reuse 1-4's DB isolation and external-call guards, without inheriting its tests.
-    bind = fixtures.Checks.bind
-    call = fixtures.Checks.call
-    date = fixtures.Checks.date
-    sources = fixtures.Checks.sources
-    models = fixtures.Checks.models
-    outputs = fixtures.Checks.outputs
-    feed = fixtures.Checks.feed
-    item = fixtures.Checks.item
+class AnalysisStateTests(IsolatedDBTest):
 
-    def setUp(self):
-        fixtures.Checks.setUp(self)
-        self.sources()
-        self.group.is_same_event.return_value = True
-        self.update.is_same_event.return_value = True
-        self.call(self.group, "SUCCESS", *self.date)
-        self.models()
-        self.outputs()
-        self.query = ("--query", "sample")
-        self.gid, = self.conn.execute("SELECT id FROM news_event_groups").fetchone()
-        self.stages = [self.rank, self.summary, self.validate]
+    DATE = "2026-06-01"
 
-    def run_stages(self, *steps):
-        for step in steps:
-            self.call(step, "SUCCESS", *self.date)
+    def make_event(self):
+        article = self.add_article()
 
-    def snapshot(self):
-        return tuple(self.conn.execute(
-            f"SELECT * FROM news_event_{table} WHERE group_id=?", (self.gid,)
-        ).fetchall() for table in ("importance", "summaries", "validation", "embeddings"))
+        return self.add_extracted_event(
+            article, source_hash(article)
+        )
 
-    def state(self):
-        return self.conn.execute(
-            "SELECT state FROM news_event_refresh WHERE group_id=?", (self.gid,)
-        ).fetchone()[0]
+    def make_group(self):
+        return self.add_group(
+            self.DATE,
+            "Test event",
+            [self.make_event()],
+        )
 
-    def append_article(self):
+    def state(self, gid):
+        return self.conn.execute("""
+            SELECT revision, attempt, state,
+                   importance, reason, summary_ko, errors
+            FROM news_event_refresh
+            WHERE group_id=?
+        """, (gid,)).fetchone()
+
+    def prepare_draft(self, gid):
+        with database.atomic(self.conn):
+            self.conn.execute("""
+                UPDATE news_event_refresh
+                SET state='running',
+                    importance=4,
+                    reason='Test reason',
+                    summary_ko='Test draft'
+                WHERE group_id=?
+            """, (gid,))
+
+    def publish(self, gid, summary="Test verified summary"):
+        self.prepare_draft(gid)
+
+        with database.atomic(self.conn):
+            refresh.publish(
+                self.conn, gid, summary, []
+            )
+
+    def append(self, gid, event_id):
         self.conn.execute("""
-            INSERT INTO english_articles(title,description,url,published_at,collected_at)
-            SELECT title,description,hex(randomblob(16)),published_at,collected_at
-            FROM english_articles LIMIT 1
-        """)
-        self.conn.execute("INSERT INTO english_relevance VALUES(last_insert_rowid(),1,'')")
-        self.conn.commit()
-        self.call(self.update, "SUCCESS", *self.date)
+            INSERT INTO news_extracted_event_members
+                (group_id, extracted_event_id)
+            VALUES (?, ?)
+        """, (gid, event_id))
 
-    def initial(self):
-        self.run_stages(*self.stages)
-        self.call(self.index, "SUCCESS")
-        self.original = self.snapshot()
-        self.assertTrue(all(self.original))
-        self.rank.evaluate_event.return_value = (5, "new reason")
-        self.summary.summarize_event.return_value = "new summary"
-        self.embed.return_value = [0.5]
+    def visible_groups(self):
+        return {
+            row[0] for row in self.conn.execute(
+                "SELECT g.id FROM news_event_groups g "
+                "WHERE 1=1 " + refresh.visible(self.conn)
+            )
+        }
 
-    def changed(self):
-        self.initial()
-        self.append_article()
+    def test_initial_membership(self):
+        gid = self.make_group()
 
-    def hidden(self):
-        self.assertEqual(self.brief.load_briefing(self.date[1],1), [])
-        self.assertEqual(self.history.load_indexed_events(self.conn), [])
-        self.assertEqual(self.index.load_pending_events(self.conn), [])
+        self.assertEqual(self.state(gid)[0], 1)
+        self.assertEqual(self.state(gid)[2], "pending")
+        self.assertNotIn(gid, self.visible_groups())
 
-    def preserved(self):
-        self.assertEqual(self.snapshot(),self.original)
-        self.hidden()
+    def test_publish_verified_result(self):
+        gid = self.make_group()
+        self.publish(gid)
 
-    def test_first_and_unchanged(self):
-        self.run_stages(self.rank,self.summary)
-        self.validate.prepare_db(self.conn)
-        self.index.prepare_db(self.conn)
-        self.hidden()
-        self.run_stages(self.validate)
-        self.call(self.index,"SUCCESS")
-        self.assertEqual(self.state(),"current")
-        before = self.snapshot()
-        self.assertTrue(all(before))
-        self.assertEqual(len(self.brief.load_briefing(self.date[1],1)),1)
-        for step in [self.update,*self.stages,self.retry]:
-            self.call(step,"NO_WORK",*self.date)
-        self.assertEqual(self.call(self.index,"NO_WORK").counts["vector"].total,0)
-        self.assertEqual(before,self.snapshot())
+        self.assertEqual(self.state(gid)[2], "verified")
+        self.assertIn(gid, self.visible_groups())
 
-    def test_append(self):
-        self.changed()
-        self.assertEqual(self.state(),"pending")
-        self.preserved()
-        self.run_stages(self.rank)
-        self.assertEqual(self.state(),"running")
-        self.preserved()
+        self.assertEqual(
+            self.conn.execute("""
+                SELECT importance
+                FROM news_event_importance
+                WHERE group_id=?
+            """, (gid,)).fetchone()[0],
+            4,
+        )
 
-    def fail_stage(self, step, model):
-        self.changed()
-        index = self.stages.index(step)
-        self.run_stages(*self.stages[:index])
-        model.side_effect = TimeoutError()
-        r = self.call(step,"FAILED",*self.date)
-        self.assertEqual(r.counts["event"].failed,1)
-        self.assertFalse(r.committed)
-        self.assertEqual(self.state(),"failed")
-        self.preserved()
-        model.side_effect = None
-        for done in self.stages[:index]:
-            self.call(done,"NO_WORK",*self.date)
-        self.run_stages(*self.stages[index:])
-        self.assertEqual(self.state(),"verified")
+        self.assertEqual(
+            self.conn.execute("""
+                SELECT summary_ko
+                FROM news_event_summaries
+                WHERE group_id=?
+            """, (gid,)).fetchone()[0],
+            "Test verified summary",
+        )
 
-    def test_fail_rank(self):
-        self.fail_stage(self.rank,self.rank.evaluate_event)
+        self.assertEqual(
+            self.conn.execute("""
+                SELECT is_valid
+                FROM news_event_validation
+                WHERE group_id=?
+            """, (gid,)).fetchone()[0],
+            1,
+        )
 
-    def test_fail_summary(self):
-        self.fail_stage(self.summary,self.summary.summarize_event)
+        self.assertEqual(
+            self.state(gid)[3:],
+            (None, None, None, None),
+        )
 
-    def test_fail_validation(self):
-        self.fail_stage(self.validate,self.validate.validate_event)
+    def test_new_evidence_invalidates_result(self):
+        gid = self.make_group()
+        self.publish(gid)
 
-    def rejection(self):
-        self.changed()
-        self.validate.validate_event.return_value = (False,["quality"])
-        self.run_stages(*self.stages)
-        self.assertEqual(self.state(),"rejected")
-        self.preserved()
+        before = self.state(gid)
+        event_id = self.make_event()
 
-    def test_reject_exhaust_and_recover(self):
-        self.rejection()
-        self.retry.validate_event.return_value = (False,["quality"])
-        r = self.call(self.retry,"SUCCESS",*self.date)
-        self.assertEqual(r.business_results["unresolved"],1)
-        self.assertEqual(self.state(),"rejected")
-        self.preserved()
-        self.retry.validate_event.side_effect = ValueError()
-        self.call(self.retry,"FAILED",*self.date)
-        self.assertEqual(self.state(),"failed")
-        self.preserved()
-        self.retry.validate_event.side_effect = None
-        self.retry.validate_event.return_value = (True,[])
-        self.run_stages(self.retry)
-        self.assertEqual(self.state(),"verified")
-        self.assertEqual(self.snapshot()[1][0][1],self.retry.regenerate_summary.return_value)
-        self.assertFalse(self.snapshot()[3])
+        with database.atomic(self.conn):
+            self.append(gid, event_id)
 
-    def test_publish_and_reindex(self):
-        self.changed()
-        self.run_stages(self.rank,self.summary)
-        self.preserved()
-        self.run_stages(self.validate)
-        importance, summary, validation, vectors = self.snapshot()
-        self.assertEqual(importance[0][1:],(5,"new reason"))
-        self.assertEqual(summary[0][1],"new summary")
-        self.assertEqual(validation[0][1],1)
-        self.assertFalse(vectors)
-        self.assertEqual(self.brief.load_briefing(self.date[1],1)[0]["summary"],"new summary")
-        self.embed.side_effect = TimeoutError()
-        self.call(self.index,"FAILED")
-        self.assertEqual(self.history.load_indexed_events(self.conn),[])
-        self.embed.side_effect = None
-        self.call(self.index,"SUCCESS")
-        row, = self.history.load_indexed_events(self.conn)
-        self.assertEqual(row[-2:],("new summary","[0.5]"))
-        self.assertIn("new summary",self.embed.call_args_list[-1].args[0])
-        for step in self.stages:
-            self.call(step,"NO_WORK",*self.date)
+        after = self.state(gid)
 
-    def test_drop_and_lower_cutoff(self):
-        self.changed()
-        self.rank.evaluate_event.return_value = (2,"low")
-        r = self.call(self.rank,"SUCCESS",*self.date,"--min-importance","3")
-        self.assertEqual(r.business_results["below_threshold"],1)
-        self.assertEqual(self.state(),"below_threshold")
-        for step in self.stages + [self.retry]:
-            self.call(step,"NO_WORK",*self.date)
-        self.preserved()
-        self.call(self.summary,"SUCCESS",*self.date,"--min-importance","2")
-        self.run_stages(self.validate)
-        self.assertEqual(self.state(),"verified")
-        self.assertEqual(self.snapshot()[0][0][1],2)
+        self.assertEqual(after[0], before[0] + 1)
+        self.assertEqual(after[2], "pending")
+        self.assertEqual(
+            after[3:], (None, None, None, None)
+        )
 
-    def test_member_during_validation(self):
-        self.changed()
-        self.run_stages(self.rank,self.summary)
-        def concurrent(*args):
-            self.append_article()
-            return True,[]
-        self.validate.validate_event.side_effect = concurrent
-        r = self.call(self.validate,"FAILED",*self.date)
-        self.assertEqual(r.business_results["superseded"],1)
-        self.assertEqual(self.state(),"pending")
-        self.preserved()
-        self.validate.validate_event.side_effect = None
-        self.run_stages(*self.stages)
-        self.assertEqual(self.state(),"verified")
+        self.assertNotIn(gid, self.visible_groups())
 
-    def test_member_during_embedding(self):
-        self.changed()
-        self.run_stages(*self.stages)
-        def concurrent(*args):
-            self.append_article()
-            return [0.8]
-        self.embed.side_effect = concurrent
-        result = self.call(self.index,"FAILED")
-        self.assertEqual(result.counts["vector"].total,1)
-        self.assertEqual(result.counts["vector"].failed,1)
-        self.assertEqual(result.counts["vector"].succeeded,0)
-        self.assertFalse(result.committed)
-        self.assertEqual(self.state(),"pending")
-        self.assertFalse(self.snapshot()[3])
-        self.hidden()
+    def test_rejected_event_reactivated(self):
+        gid = self.make_group()
 
-    def test_abort_publication(self):
-        self.changed()
-        self.run_stages(self.rank,self.summary)
-        self.conn.execute("""CREATE TRIGGER stop BEFORE DELETE ON news_event_embeddings
-            BEGIN SELECT RAISE(ABORT,'test'); END""")
-        r = self.call(self.validate,"FAILED",*self.date)
-        self.assertFalse(r.committed)
-        self.assertEqual(r.errors[0]["scope"],"database")
-        self.preserved()
-        self.assertEqual(self.state(),"failed")
-        self.conn.execute("DROP TRIGGER stop")
-        self.run_stages(self.validate)
-        self.assertEqual(self.state(),"verified")
+        with database.atomic(self.conn):
+            self.conn.execute("""
+                UPDATE news_event_refresh
+                SET state='rejected',
+                    importance=4,
+                    reason='Test reason',
+                    summary_ko='Rejected summary',
+                    errors='[]'
+                WHERE group_id=?
+            """, (gid,))
 
+        before = self.state(gid)
+        event_id = self.make_event()
 
-    def test_repeated_generation(self):
-        self.changed()
-        self.run_stages(*self.stages)
-        self.call(self.index,"SUCCESS")
-        self.original = self.snapshot()
-        self.append_article()
-        self.preserved()
-        self.run_stages(self.rank,self.summary)
-        self.append_article()
-        self.call(self.validate,"NO_WORK",*self.date)
-        self.preserved()
-        self.assertEqual(self.state(),"pending")
-        self.run_stages(*self.stages)
-        self.assertEqual(self.state(),"verified")
+        with database.atomic(self.conn):
+            self.append(gid, event_id)
 
-    def test_legacy_schema(self):
-        self.initial()
-        self.conn.executescript("""
-            DROP TRIGGER news_event_refresh_on_member;
-            DROP TABLE news_event_refresh;
-        """)
-        before = self.brief.load_briefing(self.date[1],1)
-        search = self.history.load_indexed_events(self.conn)
-        self.assertFalse(refresh.installed(self.conn))
-        self.conn.execute("BEGIN IMMEDIATE")
-        refresh.migrate(self.conn)
-        self.conn.rollback()
-        self.assertFalse(refresh.installed(self.conn))
-        for _ in range(2):
-            self.conn.execute("BEGIN IMMEDIATE")
+        after = self.state(gid)
+
+        self.assertEqual(after[0], before[0] + 1)
+        self.assertEqual(after[2], "pending")
+        self.assertEqual(
+            after[3:], (None, None, None, None)
+        )
+
+    def test_other_groups_remain_visible(self):
+        first = self.make_group()
+        second = self.make_group()
+
+        self.publish(first)
+        self.publish(second)
+
+        event_id = self.make_event()
+
+        with database.atomic(self.conn):
+            self.append(first, event_id)
+
+        self.assertNotIn(first, self.visible_groups())
+        self.assertIn(second, self.visible_groups())
+
+    def test_unverified_states_hidden(self):
+        gid = self.make_group()
+
+        for state in (
+            "pending", "running", "failed",
+            "rejected", "below_threshold",
+        ):
+            with self.subTest(state=state):
+                with database.atomic(self.conn):
+                    self.conn.execute("""
+                        UPDATE news_event_refresh
+                        SET state=?
+                        WHERE group_id=?
+                    """, (state, gid))
+
+                self.assertNotIn(
+                    gid, self.visible_groups()
+                )
+
+    def test_publish_removes_previous_embedding(self):
+        gid = self.make_group()
+        self.publish(gid)
+
+        with database.atomic(self.conn):
+            self.conn.execute("""
+                INSERT INTO news_event_embeddings
+                    (group_id, embedding, model)
+                VALUES (?, ?, ?)
+            """, (gid, "[1.0, 0.0]", MODEL))
+
+        self.publish(gid, "Updated verified summary")
+
+        self.assertIsNone(
+            self.conn.execute("""
+                SELECT group_id
+                FROM news_event_embeddings
+                WHERE group_id=?
+            """, (gid,)).fetchone()
+        )
+
+        self.assertEqual(self.state(gid)[2], "verified")
+
+    def test_membership_rollback(self):
+        gid = self.make_group()
+        self.publish(gid)
+
+        before = self.state(gid)
+        event_id = self.make_event()
+
+        with self.assertRaises(RuntimeError):
+            with database.atomic(self.conn):
+                self.append(gid, event_id)
+                raise RuntimeError("Test rollback")
+
+        self.assertEqual(self.state(gid), before)
+        self.assertIn(gid, self.visible_groups())
+
+        self.assertIsNone(
+            self.conn.execute("""
+                SELECT group_id
+                FROM news_extracted_event_members
+                WHERE extracted_event_id=?
+            """, (event_id,)).fetchone()
+        )
+
+    def test_publication_rollback(self):
+        gid = self.make_group()
+        self.publish(gid)
+        self.prepare_draft(gid)
+
+        before = self.state(gid)
+
+        with self.assertRaises(RuntimeError):
+            with database.atomic(self.conn):
+                refresh.publish(
+                    self.conn, gid, "Uncommitted summary", []
+                )
+                raise RuntimeError("Test rollback")
+
+        self.assertEqual(self.state(gid), before)
+
+        self.assertEqual(
+            self.conn.execute("""
+                SELECT summary_ko
+                FROM news_event_summaries
+                WHERE group_id=?
+            """, (gid,)).fetchone()[0],
+            "Test verified summary",
+        )
+
+    def test_token_changes_after_new_evidence(self):
+        gid = self.make_group()
+
+        before = refresh._token(self.conn, gid)
+        event_id = self.make_event()
+
+        with database.atomic(self.conn):
+            self.append(gid, event_id)
+
+        after = refresh._token(self.conn, gid)
+
+        self.assertNotEqual(before, after)
+
+    def test_migration_requires_transaction(self):
+        with self.assertRaises(ValueError):
             refresh.migrate(self.conn)
-            self.conn.commit()
-            self.assertEqual(self.snapshot(),self.original)
-            self.assertEqual(self.brief.load_briefing(self.date[1],1),before)
-            self.assertEqual(self.history.load_indexed_events(self.conn),search)
-            self.assertEqual(self.state(),"current")
-        self.append_article()
-        self.preserved()
 
-    def test_one_change_does_not_hide_other_events(self):
-        self.initial()
-        self.update.is_same_event.return_value = False
-        self.append_article()
-        self.run_stages(*self.stages)
-        self.call(self.index,"SUCCESS")
-        self.assertEqual(len(self.history.load_indexed_events(self.conn)),2)
-        self.update.is_same_event.return_value = True
-        self.append_article()
-        self.assertEqual(len(self.brief.load_briefing(self.date[1],1)),1)
-        self.assertEqual(len(self.history.load_indexed_events(self.conn)),1)
-        for step in self.stages:
-            result = self.call(step,"SUCCESS",*self.date)
-            self.assertEqual(result.counts["event"].total,1)
+    def test_migration_idempotent(self):
+        gid = self.make_group()
+        self.publish(gid)
 
-    def test_initial_unvalidated_draft_superseded(self):
-        self.run_stages(self.rank,self.summary)
-        self.append_article()
-        self.validate.prepare_db(self.conn)
-        self.call(self.validate,"NO_WORK",*self.date)
-        self.assertEqual(self.brief.load_briefing(self.date[1],1),[])
-        self.run_stages(*self.stages)
-        self.assertEqual(self.state(),"verified")
+        before = self.state(gid)
 
+        with database.atomic(self.conn):
+            refresh.migrate(self.conn)
+            refresh.migrate(self.conn)
+
+        self.assertEqual(self.state(gid), before)
+        self.assertIn(gid, self.visible_groups())

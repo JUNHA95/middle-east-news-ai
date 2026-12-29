@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -247,7 +246,7 @@ class LockTests(unittest.TestCase):
         for module in ("collectors.rss_collect", "collectors.english_rss_collect", "processing.classify_arabic",
                        "processing.classify_english", "processing.rank_events",
                        "processing.summarize_events", "processing.validate_events",
-                       "processing.retry_events", "grouping.group_articles", "grouping.update_event_groups",
+                       "processing.retry_events", "processing.process_event_units",
                        "search.index_events", "legacy.processing.normalize_analysis", "legacy.processing.process_articles",
                        "legacy.processing.retry_english", "legacy.processing.summarize_english",
                        "legacy.processing.validate_english", "legacy.search.embed_articles", "legacy.search.embed_articles_v2"):
@@ -259,18 +258,8 @@ class LockTests(unittest.TestCase):
         self.check(self.spawn(), "SKIPPED")
 
     def test_read(self):
-        db = sqlite3.connect(self.db)
-        try:
-            db.executescript("""
-                CREATE TABLE news_event_groups(id, target_date, representative_title);
-                CREATE TABLE news_event_members(group_id, language, article_url);
-                CREATE TABLE news_event_importance(group_id, importance);
-                CREATE TABLE news_event_summaries(group_id, summary_ko);
-                CREATE TABLE news_event_validation(group_id, is_valid);
-                CREATE TABLE news_event_embeddings(group_id, embedding);
-            """)
-        finally:
-            db.close()
+        from core import init_db
+        init_db.initialize(self.db)
         self.hold()
         self.check(self.spawn("read"), "NO_WORK")
         before = self.db.read_bytes()

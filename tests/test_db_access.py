@@ -1,4 +1,4 @@
-"""DB lifecycle and experiment isolation in disposable directories."""
+"""임시 환경에서 DB 초기화와 누락 처리, 실험 코드의 운영 DB 접근 차단을 검증한다."""
 from contextlib import closing
 import json
 from pathlib import Path
@@ -54,13 +54,14 @@ class AccessTests(unittest.TestCase):
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
             names = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
             self.assertTrue({"articles", "english_articles", "arabic_relevance",
-                "english_relevance", "news_event_groups", "news_event_members",
+                "english_relevance", "news_event_groups", "news_extracted_event_members",
+                "extracted_news_events", "event_boundary_decisions",
                 "news_event_importance", "news_event_summaries", "news_event_validation",
                 "news_event_embeddings", "news_event_refresh",
-                "news_event_refresh_on_member"} <= names, names)
+                "news_event_refresh_on_extracted_member"} <= names, names)
 
     def test_init_failure(self):
-        with patch.object(init_db.analysis_state, "migrate", side_effect=RuntimeError):
+        with patch.object(init_db, "prepare_event_units", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 init_db.initialize(self.path)
         self.assertFalse(self.path.exists())
@@ -128,13 +129,13 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(before, self.path.read_bytes())
 
     def test_concurrent_creation(self):
-        migrate = init_db.analysis_state.migrate
+        migrate = init_db.prepare_event_units
 
         def other_creator(db):
             migrate(db)
             self.path.write_bytes(b"other installation")
 
-        with patch.object(init_db.analysis_state, "migrate", side_effect=other_creator):
+        with patch.object(init_db, "prepare_event_units", side_effect=other_creator):
             with self.assertRaises(FileExistsError):
                 init_db.initialize(self.path)
         self.assertEqual(self.path.read_bytes(), b"other installation")

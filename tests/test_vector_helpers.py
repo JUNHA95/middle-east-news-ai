@@ -1,4 +1,4 @@
-"""Shared vector contracts. No database, service or article corpus required."""
+"""실제 서비스 호출 없이 임베딩 요청 형식, 유사도 계산 및 공통 함수 연결을 확인한다."""
 import ast
 import inspect
 import math
@@ -70,21 +70,25 @@ class SharedVectors(unittest.TestCase):
             similarity.cosine_similarity([0], [])
 
     def test_shared_dependencies(self):
-        for module, dependency in [(embedding, "requests"), (similarity, "math")]:
+        for module, dependencies in [
+            (embedding, {"requests", "core.config", "math"}),
+            (similarity, {"math"}),
+        ]:
             tree = ast.parse(inspect.getsource(module))
             imports = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
             imports.update(a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
                            for a in n.names)
-            self.assertEqual(imports, {dependency})
+            self.assertEqual(imports, dependencies)
 
     def test_consumer_bindings(self):
-        from grouping import group_articles, update_event_groups
+        from grouping import common
+        from processing import process_event_units
         from search import index_events, search_history
         from legacy.search import embed_articles_v2, retrieve_articles_v2
-        for module in (group_articles, update_event_groups, index_events,
+        for module in (common, process_event_units, index_events,
                        search_history, embed_articles_v2):
             self.assertIs(module.embed_text, embedding.embed_text)
-        for module in (group_articles, search_history, retrieve_articles_v2):
+        for module in (common, search_history, retrieve_articles_v2):
             self.assertIs(module.cosine_similarity, similarity.cosine_similarity)
         self.assertIsNot(retrieve_articles_v2.embed_query, embedding.embed_text)
 
